@@ -14,6 +14,7 @@ from tensordict import TensorDict
 from rsl_rl.modules import MLP, EmpiricalNormalization, HiddenState
 from rsl_rl.modules.distribution import Distribution
 from rsl_rl.utils import resolve_callable, unpad_trajectories
+from .encoder_model import CustomEncoderModule
 
 
 class MLPModel(nn.Module):
@@ -30,6 +31,7 @@ class MLPModel(nn.Module):
     def __init__(
         self,
         obs: TensorDict,
+        encoder: CustomEncoderModule,
         obs_groups: dict[str, list[str]],
         obs_set: str,
         output_dim: int,
@@ -55,6 +57,7 @@ class MLPModel(nn.Module):
 
         # Resolve observation groups and dimensions
         self.obs_groups, self.obs_dim = self._get_obs_dim(obs, obs_groups, obs_set)
+        self.encoder = encoder
 
         # Observation normalization
         self.obs_normalization = obs_normalization
@@ -98,7 +101,8 @@ class MLPModel(nn.Module):
         # Get MLP input latent
         latent = self.get_latent(obs, masks, hidden_state)
         # MLP forward pass
-        mlp_output = self.mlp(latent)
+        encoder_output = self.encoder(obs['encoder'], obs['actor'])
+        mlp_output = self.mlp(torch.concat((latent, encoder_output), dim=-1))
         # If stochastic output is requested, update the distribution and sample from it, otherwise return MLP output
         if self.distribution is not None:
             if stochastic_output:
@@ -191,7 +195,7 @@ class MLPModel(nn.Module):
 
     def _get_latent_dim(self) -> int:
         """Return the latent dimensionality consumed by the MLP head."""
-        return self.obs_dim
+        return self.obs_dim + self.encoder.encoder_output_dim
 
 
 class _TorchMLPModel(nn.Module):
@@ -230,21 +234,23 @@ class _OnnxMLPModel(nn.Module):
         self.verbose = verbose
         self.obs_normalizer = copy.deepcopy(model.obs_normalizer)
         self.mlp = copy.deepcopy(model.mlp)
+        self.encoder = copy.deepcopy(model.encoder)
         if model.distribution is not None:
             self.deterministic_output = model.distribution.as_deterministic_output_module()
         else:
             self.deterministic_output = nn.Identity()
         self.input_size = model.obs_dim
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, height_map_scan: torch.Tensor) -> torch.Tensor:
         """Run deterministic inference for ONNX export."""
         x = self.obs_normalizer(x)
-        out = self.mlp(x)
+        encoder_output = self.encoder(height_map_scan, x)
+        out = self.mlp(torch.concat((x, encoder_output), dim=-1))
         return self.deterministic_output(out)
 
     def get_dummy_inputs(self) -> tuple[torch.Tensor]:
         """Return representative dummy inputs for ONNX tracing."""
-        return (torch.zeros(1, self.input_size),)
+        return (torch.zeros(1, self.input_size), torch.zeros(1, 11, 17, 3))
 
     @property
     def input_names(self) -> list[str]:

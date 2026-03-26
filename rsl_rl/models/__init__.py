@@ -8,9 +8,11 @@
 from .cnn_model import CNNModel
 from .mlp_model import MLPModel
 from .rnn_model import RNNModel
+from .encoder_model import CustomEncoderModule
 
 __all__ = [
     "CNNModel",
     "MLPModel",
     "RNNModel",
+    "CustomEncoderModule",
 ]
